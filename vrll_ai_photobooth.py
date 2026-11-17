@@ -11,35 +11,58 @@ from io import BytesIO
 import base64
 import time
 
+# JPEG has no alpha channel. If the decoded image has one:
+#   None          -> just drop it (safe default, ignores whatever the 4th channel holds)
+#   (255, 255, 255) -> composite onto this RGB colour, only useful if alpha is real transparency
+ALPHA_BACKGROUND = None
+
+
+def tensor_to_pil(image):
+    """Convert a ComfyUI image tensor [1, H, W, C] (floats 0-1) to an RGB PIL image.
+    Handles grayscale (1 channel), RGB (3) and RGBA (4+) so JPEG saving never fails."""
+    i = 255. * image.squeeze(0).cpu().numpy()
+    arr = np.clip(i, 0, 255).astype(np.uint8)
+
+    # Grayscale [H, W, 1] -> [H, W]
+    if arr.ndim == 3 and arr.shape[-1] == 1:
+        arr = arr[..., 0]
+
+    # More than 3 channels: handle alpha
+    if arr.ndim == 3 and arr.shape[-1] > 3:
+        if ALPHA_BACKGROUND is not None and arr.shape[-1] == 4:
+            rgba = Image.fromarray(arr, mode="RGBA")
+            background = Image.new("RGB", rgba.size, ALPHA_BACKGROUND)
+            background.paste(rgba, mask=rgba.split()[3])
+            return background
+        arr = arr[..., :3]
+
+    return Image.fromarray(arr).convert("RGB")
+
+
 class AIPPrompt:
     def __init__(self):
         pass
-    
+
     @classmethod
     def INPUT_TYPES(s):
         return {
             "required": {
-                "text": (IO.STRING, {"multiline": True, "dynamicPrompts": True, "tooltip": "The text to be encoded.", "default":"Sample text"}),
-                "clip": (IO.CLIP, {"tooltip": "The CLIP model used for encoding the text."})
+                "text": (IO.STRING, {
+                    "multiline": True,
+                    "dynamicPrompts": False,
+                    "default": "",
+                    "tooltip": "The user prompt. Filled in by the AI photobooth front end."
+                }),
             }
         }
- 
-    RETURN_TYPES = ("CONDITIONING",)
+
+    RETURN_TYPES = (IO.STRING,)
     RETURN_NAMES = ("UserPrompt",)
- 
-    FUNCTION = "encode"
- 
-    OUTPUT_NODE = True
- 
+    FUNCTION = "passthrough"
     CATEGORY = "VRLL/Ai Photobooth"
- 
-    def encode(self, clip, text):
-        if not hasattr(clip, 'tokenize') or not hasattr(clip, 'encode_from_tokens_scheduled'):
-            raise RuntimeError("ERROR: clip object does not have required methods.")
-        tokens = clip.tokenize(text)
-        return (clip.encode_from_tokens_scheduled(tokens), )
-        tokens = clip.tokenize(text)
-        return (clip.encode_from_tokens_scheduled(tokens), )
+
+    def passthrough(self, text):
+        return (text,)
 
 class AIPInputImage:
     def __init__(self):
@@ -56,7 +79,7 @@ class AIPInputImage:
             }
         }
     RETURN_TYPES = ("IMAGE",)
-    RETURN_NAMES = ("Image")
+    RETURN_NAMES = ("Image",)
     FUNCTION = "decodebase64Source"
     OUTPUT_NODE = True
     CATEGORY = "VRLL/Ai Photobooth"
@@ -103,9 +126,8 @@ class AIPExportBase:
             filename_prefix, self.output_dir, image.shape[1], image.shape[0]
         )
         
-        # Convert tensor to numpy and scale to [0, 255]
-        i = 255. * image.squeeze(0).cpu().numpy()
-        img = Image.fromarray(np.clip(i, 0, 255).astype(np.uint8))
+        # Tensor -> RGB PIL image (alpha / grayscale handled in the helper)
+        img = tensor_to_pil(image)
 
         # Set JPEG filename, replacing invalid characters with underscores
         sanitized_filename_prefix = "".join(c if c.isalnum() or c in ('-', '_') else '_' for c in filename_prefix)
