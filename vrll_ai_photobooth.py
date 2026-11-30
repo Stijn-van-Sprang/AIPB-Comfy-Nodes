@@ -91,27 +91,40 @@ class AIPInputImage:
     
 
     def decodebase64Source(self, data, image=None):
-        if not data:  # Covers both None and empty string cases
-            mask = torch.ones_like(image[:, 0, :, :], dtype=torch.float32)  # Ensure mask shape is correct
-            return image, mask.unsqueeze(0)  # Maintain output structure
-        # Remove the data:image/png;base64, prefix if it exists
-        if data.startswith("data:image/png;base64,"):
-            data = data[len("data:image/png;base64,"):]
-            
-        nparr = np.frombuffer(base64.b64decode(data), np.uint8)
+        if not data:
+            if image is not None:
+                mask = torch.ones((image.shape[0], image.shape[1], image.shape[2]), dtype=torch.float32, device="cpu")
+                return (image, mask)
+            raise ValueError("AIPInputImage received empty data and no fallback image.")
 
-        result = cv2.imdecode(nparr, cv2.IMREAD_UNCHANGED)
-        channels = cv2.split(result)
-        if len(channels) > 3:
-            mask = channels[3].astype(np.float32) / 255.0
-            mask = torch.from_numpy(mask)
+        # Strip any data:<mime>;base64, header (png, jpeg, webp, etc.)
+        if data.startswith("data:") and ";base64," in data:
+            data = data.split(";base64,", 1)[1]
+
+        raw_bytes = base64.b64decode(data)
+        nparr = np.frombuffer(raw_bytes, np.uint8)
+        decoded = cv2.imdecode(nparr, cv2.IMREAD_UNCHANGED)
+        if decoded is None:
+            raise ValueError("Failed to decode base64 image data with cv2.imdecode.")
+
+        # Extract alpha channel if BGRA (4 channels); otherwise all-ones mask
+        if decoded.ndim == 3 and decoded.shape[2] >= 4:
+            alpha = decoded[:, :, 3].astype(np.float32) / 255.0
+            mask = torch.from_numpy(alpha).unsqueeze(0)
         else:
-            mask = torch.ones(channels[0].shape, dtype=torch.float32, device="cpu")
+            h, w = decoded.shape[:2]
+            mask = torch.ones((1, h, w), dtype=torch.float32, device="cpu")
 
-        result = self.convert_color(result)
-        result = result.astype(np.float32) / 255.0
-        image = torch.from_numpy(result)[None,]
-        return image, mask.unsqueeze(0)
+        # Convert BGR / BGRA / Grayscale -> RGB [H, W, 3]
+        if decoded.ndim == 2:
+            rgb = cv2.cvtColor(decoded, cv2.COLOR_GRAY2RGB)
+        elif decoded.shape[2] >= 4:
+            rgb = cv2.cvtColor(decoded, cv2.COLOR_BGRA2RGB)
+        else:
+            rgb = cv2.cvtColor(decoded, cv2.COLOR_BGR2RGB)
+
+        tensor = torch.from_numpy(rgb.astype(np.float32) / 255.0).unsqueeze(0)
+        return (tensor, mask)
 
 class AIPExportBase:
     def __init__(self, output_dir, type, prefix_append="", compress_level=4):
