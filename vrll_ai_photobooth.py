@@ -1,6 +1,7 @@
 from comfy.comfy_types import IO, ComfyNodeABC, InputTypeDict
 import sys
 import os
+import random
 
 import cv2
 from PIL import Image, ImageOps
@@ -126,6 +127,47 @@ class AIPInputImage:
         tensor = torch.from_numpy(rgb.astype(np.float32) / 255.0).unsqueeze(0)
         return (tensor, mask)
 
+
+class AIPRandomInt:
+    def __init__(self):
+        pass
+
+    @classmethod
+    def INPUT_TYPES(s):
+        return {
+            "required": {
+                "min_value": ("INT", {
+                    "default": 0,
+                    "min": -0xffffffffffffffff,
+                    "max": 0xffffffffffffffff,
+                    "tooltip": "Lowest possible result (inclusive)."
+                }),
+                "max_value": ("INT", {
+                    "default": 100,
+                    "min": -0xffffffffffffffff,
+                    "max": 0xffffffffffffffff,
+                    "tooltip": "Highest possible result (inclusive)."
+                }),
+            }
+        }
+
+    RETURN_TYPES = ("INT",)
+    RETURN_NAMES = ("Value",)
+    FUNCTION = "generate"
+    CATEGORY = "VRLL/Ai Photobooth"
+
+    @classmethod
+    def IS_CHANGED(s, min_value, max_value):
+        # NaN never equals itself, so ComfyUI treats the node as "changed"
+        # on every queue and re-runs it instead of reusing the cached value.
+        return float("nan")
+
+    def generate(self, min_value, max_value):
+        # Swap if someone enters them the wrong way round
+        low, high = sorted((min_value, max_value))
+        return (random.randint(low, high),)
+
+
 class AIPExportBase:
     def __init__(self, output_dir, type, prefix_append="", compress_level=4):
         self.output_dir = output_dir
@@ -233,6 +275,7 @@ class AIPExportModule1(AIPExportBase):
 NODE_CLASS_MAPPINGS = {
     "UserPrompt": AIPPrompt,
     "InputImage": AIPInputImage,
+    "RandomInt": AIPRandomInt,
     "SaveResultPB": AIPExport,
     "SaveResultPBModule2": AIPExportModule2,
     "SaveResultPBModule1": AIPExportModule1
@@ -242,6 +285,7 @@ NODE_CLASS_MAPPINGS = {
 NODE_DISPLAY_NAME_MAPPINGS = {
     "UserPrompt": "AIP user prompt",
     "InputImage": "AIP input image",
+    "RandomInt": "AIP random integer",
     "SaveResultPB": "AIP result picture export",
     "SaveResultPBModule2": "AIP result Module2 export",
     "SaveResultPBModule1": "AIP result Module1 export"
